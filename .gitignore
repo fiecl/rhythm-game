@@ -1,0 +1,24 @@
+# env
+.env
+
+# node
+node_modules/
+frontend/dist/
+frontend/.angular/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+backend/.pytest_cache/
+
+# storage (user uploads + generated charts)
+storage/audio/*
+storage/charts/*
+!storage/audio/.gitkeep
+!storage/charts/.gitkeep
+
+# editors
+.vscode/
+.idea/
+.DS_Store
