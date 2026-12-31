@@ -23,7 +23,7 @@ export class ApiService {
 
   generateChart(
     songId: string,
-    difficulty: 'easy' | 'normal' | 'hard',
+    difficulty: 'easy' | 'normal' | 'hard' | 'expert' | 'master',
     style: 'hybrid' | 'taps_only' = 'hybrid',
     lanes: 4 | 5 | 6 = 4,
   ): Observable<ChartMeta> {
@@ -45,9 +45,16 @@ export class ApiService {
     return `${API_BASE}/charts/${chartId}/audio`;
   }
 
+  /** Fetch the raw audio bytes for a chart. Uses HttpClient so the
+   *  auth interceptor adds the Bearer token automatically. */
+  getChartAudio(chartId: string): Observable<ArrayBuffer> {
+    return this.http.get(`${API_BASE}/charts/${chartId}/audio`, {
+      responseType: 'arraybuffer',
+    });
+  }
+
   submitScore(payload: {
     chart_id: string;
-    player: string;
     score: number;
     max_combo: number;
     perfect: number;

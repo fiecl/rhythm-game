@@ -49,6 +49,7 @@ export interface GameState {
   good: number;
   miss: number;
   running: boolean;
+  paused: boolean;
   finished: boolean;
   speed: number;
 }
@@ -94,8 +95,9 @@ function keyLabel(k: string): string {
   return k.toUpperCase();
 }
 const SPEED_MIN = 1.0;
-const SPEED_MAX = 10.0;
+const SPEED_MAX = 20.0;
 const SPEED_STEP = 0.5;
+const COUNTDOWN_MS = 3000;   // pre-roll before audio starts
 
 const HIT_EFFECT_DURATION = 420;
 const POPUP_DURATION = 650;
@@ -140,6 +142,7 @@ export class GameEngine {
     good: 0,
     miss: 0,
     running: false,
+    paused: false,
     finished: false,
     speed: 5,
   };
@@ -163,7 +166,9 @@ export class GameEngine {
     this.audioSource.buffer = this.opts.audioBuffer;
     this.audioSource.connect(this.audioCtx.destination);
 
-    const when = this.audioCtx.currentTime + 0.1;
+    // Schedule audio to start after the countdown. Until then songTimeMs is
+    // negative and the countdown overlay is drawn on the canvas.
+    const when = this.audioCtx.currentTime + COUNTDOWN_MS / 1000;
     this.audioStart = when;
     this.audioSource.start(when);
 
@@ -175,22 +180,44 @@ export class GameEngine {
 
   stop() {
     this.state.running = false;
+    this.state.paused = false;
     cancelAnimationFrame(this.rafId);
     try { this.audioSource?.stop(); } catch { /* ignore */ }
     this.detachInput();
   }
 
+  async pause() {
+    if (!this.state.running || this.state.paused) return;
+    this.state.paused = true;
+    // Release any held lane keys so they don't register as 'still held' on resume.
+    this.pressed.clear();
+    try { await this.audioCtx.suspend(); } catch { /* ignore */ }
+  }
+
+  async resume() {
+    if (!this.state.paused) return;
+    try { await this.audioCtx.resume(); } catch { /* ignore */ }
+    this.state.paused = false;
+  }
+
+  togglePause() {
+    if (this.state.paused) this.resume();
+    else this.pause();
+  }
+
   private loop = () => {
     if (!this.state.running) return;
-    this.state.songTimeMs =
-      (this.audioCtx.currentTime - this.audioStart) * 1000 - this.opts.chart.offsetMs;
 
-    this.processMisses();
+    if (!this.state.paused) {
+      this.state.songTimeMs =
+        (this.audioCtx.currentTime - this.audioStart) * 1000 - this.opts.chart.offsetMs;
+      if (this.state.songTimeMs >= 0) this.processMisses();
+    }
     this.render();
 
     this.opts.onUpdate?.(this.state);
 
-    if (this.state.songTimeMs > this.opts.chart.durationMs + 1500) {
+    if (!this.state.paused && this.state.songTimeMs > this.opts.chart.durationMs + 1500) {
       this.state.finished = true;
       this.state.running = false;
       this.opts.onEnd?.(this.state);
@@ -231,6 +258,14 @@ export class GameEngine {
     const keys = this.opts.laneKeys ?? defaultKeysFor(this.opts.chart.lanes);
 
     this.keyListener = (e) => {
+      // Pause toggle
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        this.togglePause();
+        return;
+      }
+      // Ignore all other input while paused.
+      if (this.state.paused) return;
       // Speed hotkeys
       if (e.key === 'ArrowUp') {
         e.preventDefault();
@@ -272,6 +307,7 @@ export class GameEngine {
 
   private handleLanePress(lane: number) {
     const now = this.state.songTimeMs;
+    if (now < 0) return;  // countdown period, nothing to hit yet
     const candidate = this.notes.find(
       n =>
         n.status === 'waiting' &&
@@ -442,28 +478,81 @@ export class GameEngine {
 
       const yHead = this.timeToY(n.t, now, travelMs, judgeY);
 
-      // Hold body
+      // Hold body — modern multi-layer look:
+      //   1. soft outer glow rectangle (shadowBlur fill)
+      //   2. main body with horizontal gradient (darker at edges, bright center)
+      //   3. bright glowing left/right rails
+      //   4. moving scanline when being held, for a "live" feel
+      //   5. end cap at the tail
       if (n.type === 'hold') {
         const tailT = n.t + (n.durationMs ?? 0);
         if (tailT < minT) continue;
         const yTail = this.timeToY(tailT, now, travelMs, judgeY);
-        const bodyX = n.lane * laneWidth + laneWidth * 0.22;
-        const bodyW = laneWidth * 0.56;
+        const bodyX = n.lane * laneWidth + laneWidth * 0.18;
+        const bodyW = laneWidth * 0.64;
         const top = Math.min(yHead, yTail);
         const bot = Math.max(yHead, yTail);
-        const grad = ctx.createLinearGradient(bodyX, top, bodyX + bodyW, top);
-        if (n.status === 'holding') {
-          grad.addColorStop(0, 'rgba(255,179,209,0.6)');
-          grad.addColorStop(0.5, 'rgba(255,179,209,0.95)');
-          grad.addColorStop(1, 'rgba(255,179,209,0.6)');
+        const h = bot - top;
+        const isHeld = n.status === 'holding';
+
+        // (1) outer glow
+        ctx.save();
+        ctx.shadowColor = '#ff7eb6';
+        ctx.shadowBlur = isHeld ? 24 : 14;
+        ctx.fillStyle = isHeld ? 'rgba(255,126,182,0.9)' : 'rgba(255,126,182,0.55)';
+        this.roundRect(bodyX + 2, top + 2, bodyW - 4, Math.max(0, h - 4), 8);
+        ctx.fill();
+        ctx.restore();
+
+        // (2) body with horizontal gradient
+        const grad = ctx.createLinearGradient(bodyX, 0, bodyX + bodyW, 0);
+        if (isHeld) {
+          grad.addColorStop(0, 'rgba(255,126,182,0.55)');
+          grad.addColorStop(0.5, 'rgba(255,220,235,0.95)');
+          grad.addColorStop(1, 'rgba(255,126,182,0.55)');
         } else {
-          grad.addColorStop(0, 'rgba(255,126,182,0.35)');
-          grad.addColorStop(0.5, 'rgba(255,126,182,0.75)');
-          grad.addColorStop(1, 'rgba(255,126,182,0.35)');
+          grad.addColorStop(0, 'rgba(255,126,182,0.25)');
+          grad.addColorStop(0.5, 'rgba(255,170,205,0.7)');
+          grad.addColorStop(1, 'rgba(255,126,182,0.25)');
         }
         ctx.fillStyle = grad;
-        this.roundRect(bodyX, top, bodyW, bot - top, 6);
+        this.roundRect(bodyX, top, bodyW, h, 8);
         ctx.fill();
+
+        // (3) glowing left and right rails
+        ctx.save();
+        ctx.shadowColor = '#ffb3d1';
+        ctx.shadowBlur = isHeld ? 12 : 6;
+        ctx.strokeStyle = isHeld ? 'rgba(255,255,255,0.95)' : 'rgba(255,220,235,0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(bodyX + 1, top + 4);
+        ctx.lineTo(bodyX + 1, bot - 4);
+        ctx.moveTo(bodyX + bodyW - 1, top + 4);
+        ctx.lineTo(bodyX + bodyW - 1, bot - 4);
+        ctx.stroke();
+        ctx.restore();
+
+        // (4) scanline when being held — a thin bright stripe sweeping downward
+        if (isHeld && h > 20) {
+          const period = 800;  // ms per sweep
+          const t01 = ((now % period) / period);
+          const stripeY = top + t01 * h;
+          const stripeH = 6;
+          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+          ctx.fillRect(bodyX + 2, stripeY, bodyW - 4, stripeH);
+        }
+
+        // (5) end cap at the tail (only when the tail hasn't crossed the judge line)
+        if (yTail < judgeY - 2) {
+          ctx.save();
+          ctx.shadowColor = '#ff7eb6';
+          ctx.shadowBlur = 10;
+          ctx.fillStyle = isHeld ? '#ffd3e5' : '#ff7eb6';
+          this.roundRect(bodyX - 2, yTail - 4, bodyW + 4, 7, 3);
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       // Head (tap or hold-head)
@@ -550,6 +639,61 @@ export class GameEngine {
       ctx.fillStyle = 'rgba(138,143,163,0.9)';
       ctx.fillText('COMBO', w / 2, h / 3 + 22);
       ctx.restore();
+    }
+
+    // Countdown overlay (rendered on the canvas before the song starts)
+    if (this.state.songTimeMs < 500 && !this.state.paused) {
+      ctx.fillStyle = 'rgba(11,13,18,0.5)';
+      ctx.fillRect(0, 0, w, h);
+
+      let label = '';
+      let subLabel = '';
+      let phaseT = 0;  // 0..1 within a 1-second phase
+      if (this.state.songTimeMs < 0) {
+        const n = Math.ceil(-this.state.songTimeMs / 1000);
+        label = String(Math.min(3, Math.max(1, n)));
+        phaseT = 1 - ((-this.state.songTimeMs) % 1000) / 1000;
+        subLabel = 'Get ready';
+      } else if (this.state.songTimeMs < 500) {
+        label = 'GO!';
+        phaseT = this.state.songTimeMs / 500;
+      }
+
+      if (label) {
+        const alpha = label === 'GO!' ? 1 - phaseT : 1;
+        const scale = 1 + phaseT * 0.6;
+        const size = Math.round(140 * scale);
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.font = `900 ${size}px Inter, system-ui, sans-serif`;
+        ctx.shadowColor = label === 'GO!' ? '#ff7eb6' : '#39c5bb';
+        ctx.shadowBlur = 30;
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillText(label, w / 2, h / 2);
+        ctx.shadowBlur = 0;
+        if (subLabel) {
+          ctx.font = '600 16px Inter, system-ui, sans-serif';
+          ctx.fillStyle = `rgba(138,143,163,${alpha})`;
+          ctx.fillText(subLabel, w / 2, h / 2 + 70);
+        }
+        ctx.restore();
+      }
+    }
+
+    // PAUSED overlay (rendered on the canvas on top of everything)
+    if (this.state.paused) {
+      ctx.fillStyle = 'rgba(11,13,18,0.7)';
+      ctx.fillRect(0, 0, w, h);
+      ctx.textAlign = 'center';
+      ctx.font = '900 56px Inter, system-ui, sans-serif';
+      ctx.shadowColor = '#39c5bb';
+      ctx.shadowBlur = 24;
+      ctx.fillStyle = '#39c5bb';
+      ctx.fillText('PAUSED', w / 2, h / 2 - 10);
+      ctx.shadowBlur = 0;
+      ctx.font = '500 16px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#8a8fa3';
+      ctx.fillText('Press Esc or P to resume', w / 2, h / 2 + 24);
     }
 
     // HUD (score + stats)

@@ -11,3 +11,7 @@ python-multipart==0.0.20
 librosa==0.10.2.post1
 numpy==2.1.3
 soundfile==0.12.1
+
+# auth
+bcrypt==4.2.1
+PyJWT==2.10.1

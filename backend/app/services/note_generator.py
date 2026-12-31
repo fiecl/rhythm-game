@@ -29,6 +29,7 @@ SR = 22050
 DEFAULT_LANES = 4
 HOP_LENGTH = 512
 MIN_HOLD_MS = 180            # anything shorter stays a tap
+MAX_HOLD_MS = 2000           # absolute cap so holds don't eat whole songs
 MERGE_WINDOW_MS = 60         # collapse very close onsets in the same lane
 SUBDIVISIONS_PER_BEAT = 2    # 1/8 note quantize
 
@@ -198,6 +199,7 @@ def _detect_holds(
 
         duration_s = frame_times[min(end_idx, len(frame_times) - 1)] - t
         duration_ms = int(round(duration_s * 1000))
+        duration_ms = min(duration_ms, MAX_HOLD_MS)  # hard cap
 
         if duration_ms >= MIN_HOLD_MS:
             notes.append(
@@ -215,23 +217,29 @@ def _detect_holds(
 
 
 
-def _suppress_under_holds(notes: list[Note]) -> list[Note]:
+def _trim_holds_to_next_onset(notes: list[Note]) -> list[Note]:
     """
-    Drop any note (tap or hold) whose start falls inside the span of an
-    earlier hold in the SAME lane. This keeps holds as "pure" holds: one
-    press, one release, no stray taps to confuse the player.
+    Trim every hold so that it ends at least MIN_HOLD_GAP_MS before the next
+    note (tap or hold) on the SAME lane. If trimming leaves a hold too short
+    (< MIN_HOLD_MS), demote it to a tap. This replaces the older
+    "suppress-under-holds" step: instead of silently deleting valid notes
+    that fell inside an overgrown hold, we shrink the hold and keep both.
     """
+    MIN_HOLD_GAP_MS = 60
     notes.sort(key=lambda n: n.t)
-    kept: list[Note] = []
-    hold_end_by_lane: dict[int, int] = {}
-    for n in notes:
-        end = hold_end_by_lane.get(n.lane, -1)
-        if n.t < end:
-            continue  # inside an active hold -> suppress
-        kept.append(n)
-        if n.type == "hold":
-            hold_end_by_lane[n.lane] = n.t + (n.durationMs or 0)
-    return kept
+    for i, n in enumerate(notes):
+        if n.type != "hold":
+            continue
+        for j in range(i + 1, len(notes)):
+            if notes[j].lane == n.lane:
+                max_dur = notes[j].t - n.t - MIN_HOLD_GAP_MS
+                if (n.durationMs or 0) > max_dur:
+                    n.durationMs = max(0, int(max_dur))
+                break
+        if (n.durationMs or 0) < MIN_HOLD_MS:
+            n.type = "tap"
+            n.durationMs = 0
+    return notes
 
 def _merge_close_notes(notes: list[Note]) -> list[Note]:
     """Drop notes too close to a previous same-lane note."""
@@ -258,7 +266,13 @@ def generate_chart(audio_path: str | Path, difficulty: str = "normal", style: st
     if lanes < 2 or lanes > 8:
         raise ValueError("lanes must be between 2 and 8")
 
-    delta_by_difficulty = {"easy": 0.15, "normal": 0.07, "hard": 0.03}
+    delta_by_difficulty = {
+        "easy": 0.15,
+        "normal": 0.07,
+        "hard": 0.03,
+        "expert": 0.015,
+        "master": 0.007,
+    }
     delta = delta_by_difficulty.get(difficulty, 0.07)
 
     y, sr = librosa.load(str(audio_path), sr=SR, mono=True)
@@ -287,7 +301,7 @@ def generate_chart(audio_path: str | Path, difficulty: str = "normal", style: st
         for n in notes:
             n.type = "tap"
             n.durationMs = 0
-    notes = _suppress_under_holds(notes)
+    notes = _trim_holds_to_next_onset(notes)
     notes = _merge_close_notes(notes)
 
     duration_s = float(len(y) / sr)

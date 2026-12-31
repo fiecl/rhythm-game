@@ -5,17 +5,26 @@ import librosa
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from app.auth import get_current_user, require_song_owner
 from app.config import settings
 from app.db import get_db
-from app.models import Song
+from app.models import Song, User
 from app.schemas import SongOut
 
 router = APIRouter(prefix="/songs", tags=["songs"])
 
 
 @router.get("", response_model=list[SongOut])
-def list_songs(db: Session = Depends(get_db)):
-    return db.query(Song).order_by(Song.created_at.desc()).all()
+def list_songs(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Song)
+        .filter(Song.owner_id == current_user.id)
+        .order_by(Song.created_at.desc())
+        .all()
+    )
 
 
 @router.post("", response_model=SongOut)
@@ -23,6 +32,7 @@ async def upload_song(
     title: str = Form(...),
     artist: str | None = Form(None),
     file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if not file.filename or not file.filename.lower().endswith((".mp3", ".wav", ".ogg", ".flac")):
@@ -54,6 +64,7 @@ async def upload_song(
         filename=stored_name,
         duration_s=duration,
         bpm=bpm,
+        owner_id=current_user.id,
     )
     db.add(song)
     db.commit()
@@ -62,8 +73,9 @@ async def upload_song(
 
 
 @router.get("/{song_id}", response_model=SongOut)
-def get_song(song_id: uuid.UUID, db: Session = Depends(get_db)):
-    song = db.get(Song, song_id)
-    if not song:
-        raise HTTPException(404, "Song not found")
-    return song
+def get_song(
+    song_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return require_song_owner(song_id, db, current_user)

@@ -12,6 +12,7 @@ class Score(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     chart_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("charts.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     player: Mapped[str] = mapped_column(String(64), default="guest")
     score: Mapped[int] = mapped_column(Integer, default=0)
     max_combo: Mapped[int] = mapped_column(Integer, default=0)

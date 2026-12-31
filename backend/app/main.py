@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.db import Base, engine
-from app.routers import charts, scores, songs
+from app.routers import auth, charts, scores, songs, users
 
 
 @asynccontextmanager
@@ -25,6 +25,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
+app.include_router(users.router)
 app.include_router(songs.router)
 app.include_router(charts.router)
 app.include_router(scores.router)
